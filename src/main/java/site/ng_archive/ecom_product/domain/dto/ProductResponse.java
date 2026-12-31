@@ -7,9 +7,10 @@ public record ProductResponse(
     String name,
     Long price,
     Long quantity,
-    Long memberId
+    Long memberId,
+    Long salesCount
 ) {
     public static ProductResponse of(Product product, Long quantity) {
-        return new ProductResponse(product.id(), product.name(), product.price(), quantity, product.memberId());
+        return new ProductResponse(product.id(), product.name(), product.price(), quantity, product.memberId(), product.salesCount());
     }
 }

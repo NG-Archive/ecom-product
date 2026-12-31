@@ -1,6 +1,7 @@
 package site.ng_archive.ecom_product.domain;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.reactive.TransactionalOperator;
 import reactor.core.publisher.Flux;
@@ -10,6 +11,7 @@ import site.ng_archive.ecom_common.handler.EntityNotFoundException;
 import site.ng_archive.ecom_product.domain.dto.*;
 import site.ng_archive.ecom_product.domain.requester.StockRequester;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class ProductService {
@@ -19,9 +21,12 @@ public class ProductService {
 
     private final TransactionalOperator transactionalOperator;
 
-    public Flux<ProductListResponse> readAllProducts(long offset, int size) {
-        return productRepository.findAllBy(offset, size)
-            .map(ProductListResponse::from);
+    public Flux<ProductListResponse> readAllProducts(long offset, int size, ProductSort sort) {
+        Flux<Product> products = switch (sort) {
+            case LATEST -> productRepository.findAllBy(offset, size);
+            case SALES -> productRepository.findAllOrderBySalesCount(offset, size);
+        };
+        return products.map(ProductListResponse::from);
     }
 
     public Mono<ProductResponse> readProduct(Long id) {
@@ -61,15 +66,37 @@ public class ProductService {
             .map(UpdateProductResponse::from);
     }
 
-    private Mono<Void> updateProductStatus(Product product, ProductStatus status) {
-        return productRepository.save(product.withStatus(status))
-            .then();
-    }
-
     public Mono<ProductExistsResponse> existsProduct(Long id) {
         return productRepository.findById(id)
             .switchIfEmpty(Mono.error(() -> new EntityNotFoundException("product.notfound")))
             .map(ProductExistsResponse::of);
+    }
+
+    public Mono<Void> increaseSalesCount(OrderCompletedCommand command) {
+        return productRepository.increaseSalesCount(command.productId(), command.quantity())
+            .doOnNext(updatedRows -> {
+                if (updatedRows == 0) {
+                    log.error("판매량 집계 실패: 상품이 존재하지 않습니다. orderId={}, productId={}",
+                        command.orderId(), command.productId());
+                }
+            })
+            .then();
+    }
+
+    public Mono<Void> decreaseSalesCount(OrderCanceledCommand command) {
+        return productRepository.decreaseSalesCount(command.productId(), command.quantity())
+            .doOnNext(updatedRows -> {
+                if (updatedRows == 0) {
+                    log.error("판매량 차감 실패: 상품이 없거나 판매량이 차감 수량보다 적습니다. orderId={}, productId={}, quantity={}",
+                        command.orderId(), command.productId(), command.quantity());
+                }
+            })
+            .then();
+    }
+
+    private Mono<Void> updateProductStatus(Product product, ProductStatus status) {
+        return productRepository.save(product.withStatus(status))
+            .then();
     }
 
 }

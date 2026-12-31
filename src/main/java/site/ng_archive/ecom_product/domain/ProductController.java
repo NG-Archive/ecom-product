@@ -24,8 +24,9 @@ public class ProductController {
     @GetMapping("/products")
     public Flux<ProductListResponse> readAllProducts(
             @RequestParam(defaultValue = "0") @Min(0) long offset,
-            @RequestParam(defaultValue = "10") @Min(1) int size) {
-        return productService.readAllProducts(offset, size);
+            @RequestParam(defaultValue = "10") @Min(1) int size,
+            @RequestParam(defaultValue = "LATEST") ProductSort sort) {
+        return productService.readAllProducts(offset, size, sort);
     }
 
     @GetMapping("/product/{id}")
@@ -50,10 +51,21 @@ public class ProductController {
         @Valid @RequestBody UpdateProductRequest request) {
         return productService.updateProduct(request.toCommand(id, user.id()));
     }
-
     @GetMapping("/product/{id}/exists")
     public Mono<ProductExistsResponse> existsProduct(@PathVariable Long id) {
         return productService.existsProduct(id);
+    }
+
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @PostMapping("/events/order-completed")
+    public Mono<Void> orderCompleted(@Valid @RequestBody OrderCompletedRequest request) {
+        return productService.increaseSalesCount(request.toCommand());
+    }
+
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @PostMapping("/events/order-canceled")
+    public Mono<Void> orderCanceled(@Valid @RequestBody OrderCanceledRequest request) {
+        return productService.decreaseSalesCount(request.toCommand());
     }
 
 }
