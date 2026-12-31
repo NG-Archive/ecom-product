@@ -826,6 +826,21 @@ class ProductControllerTest extends AcceptedTest {
         Assertions.assertThat(productRepository.findById(product.id()).block().salesCount()).isEqualTo(10L);
     }
 
+    @Test
+    void 상품수정시_판매량을_덮어쓰지않음() {
+        Product product = createProduct(TEST_PRODUCT_NAME, TEST_PRODUCT_PRICE, ProductStatus.ACTIVE, TEST_MEMBER_ID, 10L);
+
+        Product stale = productRepository.findById(product.id()).block();
+
+        productRepository.increaseSalesCount(product.id(), 3L).block();
+
+        productRepository.save(stale.update("수정된 상품", 2000L, ProductStatus.ACTIVE, TEST_MEMBER_ID)).block();
+
+        Product result = productRepository.findById(product.id()).block();
+        Assertions.assertThat(result.name()).isEqualTo("수정된 상품");
+        Assertions.assertThat(result.salesCount()).isEqualTo(13L);
+    }
+
     private String createTestJwtToken(Long memberId, String role) {
         return TokenUtil.getSign(UserContext.of(memberId, role));
     }
@@ -835,8 +850,11 @@ class ProductControllerTest extends AcceptedTest {
     }
 
     private Product createProduct(String name, Long price, ProductStatus status, Long memberId, Long salesCount) {
-        Product product = new Product(null, name, price, status, memberId, salesCount);
-        return productRepository.save(product).block();
+        Product product = productRepository.save(new Product(null, name, price, status, memberId, 0L)).block();
+        if (salesCount > 0) {
+            productRepository.increaseSalesCount(product.id(), salesCount).block();
+        }
+        return productRepository.findById(product.id()).block();
     }
 
     private void mockGetStock(Long productId, Long quantity) {

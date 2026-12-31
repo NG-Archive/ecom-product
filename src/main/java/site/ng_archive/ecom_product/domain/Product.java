@@ -1,6 +1,7 @@
 package site.ng_archive.ecom_product.domain;
 
 import org.springframework.data.annotation.Id;
+import org.springframework.data.annotation.ReadOnlyProperty;
 import org.springframework.data.relational.core.mapping.Table;
 
 @Table("product")
@@ -11,6 +12,7 @@ public record Product(
         Long price,
         ProductStatus status,
         Long memberId,
+        @ReadOnlyProperty
         Long salesCount
 ) {
     public static Product createInitial(String name, Long price, Long memberId) {
