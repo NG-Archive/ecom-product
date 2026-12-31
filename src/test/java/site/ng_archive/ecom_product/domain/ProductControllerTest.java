@@ -58,12 +58,14 @@ class ProductControllerTest extends AcceptedTest {
                     .description("상품 목록을 페이징으로 조회합니다.")
                         .queryParameters(
                             parameterWithName("offset").description("페이지 오프셋").type(SimpleType.INTEGER).defaultValue(0),
-                            parameterWithName("size").description("페이지 크기").type(SimpleType.INTEGER).defaultValue(10)
+                            parameterWithName("size").description("페이지 크기").type(SimpleType.INTEGER).defaultValue(10),
+                            parameterWithName("sort").description("정렬 기준 (LATEST: 최신 등록순, SALES: 판매량순)").type(SimpleType.STRING).defaultValue("LATEST").optional()
                         )
                     .responseFields(
                         field(ProductListResponse.class, "[].id", "상품 ID"),
                         field(ProductListResponse.class, "[].name", "상품 이름"),
-                        field(ProductListResponse.class, "[].price", "상품 가격")
+                        field(ProductListResponse.class, "[].price", "상품 가격"),
+                        field(ProductListResponse.class, "[].salesCount", "판매량")
                     )
                     .responseSchema(Schema.schema("ProductListResponse"))
             ))
@@ -77,6 +79,40 @@ class ProductControllerTest extends AcceptedTest {
             .body("name", not(hasItem(inactiveProduct.name())))
             .body("price", notNullValue())
             .log().all();
+    }
+
+    @Test
+    void 상품목록조회_기본정렬은_최신순() {
+        Product first = createProduct("첫번째상품", TEST_PRODUCT_PRICE, ProductStatus.ACTIVE, TEST_MEMBER_ID, 100L);
+        Product second = createProduct("두번째상품", TEST_PRODUCT_PRICE, ProductStatus.ACTIVE, TEST_MEMBER_ID, 0L);
+
+        given()
+            .queryParam("offset", 0)
+            .queryParam("size", 10)
+            .get("/products")
+            .then()
+            .status(HttpStatus.OK)
+            .body("id", contains(second.id().intValue(), first.id().intValue()));
+    }
+
+    @Test
+    void 상품목록조회_판매량순_정렬_성공() {
+        Product high = createProduct("판매량 높은 상품", TEST_PRODUCT_PRICE, ProductStatus.ACTIVE, TEST_MEMBER_ID, 10L);
+        Product tieOld = createProduct("동일판매량_첫번째상품", TEST_PRODUCT_PRICE, ProductStatus.ACTIVE, TEST_MEMBER_ID, 5L);
+        Product tieNew = createProduct("동일판매량_두번째상품", TEST_PRODUCT_PRICE, ProductStatus.ACTIVE, TEST_MEMBER_ID, 5L);
+        Product low = createProduct("판매량 낮은 상품", TEST_PRODUCT_PRICE, ProductStatus.ACTIVE, TEST_MEMBER_ID, 1L);
+        createProduct("비활성상품", TEST_PRODUCT_PRICE, ProductStatus.INACTIVE, TEST_MEMBER_ID, 999L);
+
+        given()
+            .queryParam("offset", 0)
+            .queryParam("size", 3)
+            .queryParam("sort", "SALES")
+            .get("/products")
+            .then()
+            .status(HttpStatus.OK)
+            .body("id", contains(high.id().intValue(), tieNew.id().intValue(), tieOld.id().intValue()))
+            .body("id", not(hasItem(low.id().intValue())))
+            .body("salesCount", contains(high.salesCount().intValue(), tieNew.salesCount().intValue(), tieOld.salesCount().intValue()));
     }
 
     @Test
@@ -99,7 +135,8 @@ class ProductControllerTest extends AcceptedTest {
                         field(ProductResponse.class, "name", "상품 이름"),
                         field(ProductResponse.class, "price", "상품 가격"),
                         field(ProductResponse.class, "quantity", "상품 재고"),
-                        field(ProductResponse.class, "memberId", "회원 ID")
+                        field(ProductResponse.class, "memberId", "회원 ID"),
+                        field(ProductResponse.class, "salesCount", "판매량")
                     )
                     .responseSchema(Schema.schema("ProductDetail"))
             ))
@@ -202,7 +239,8 @@ class ProductControllerTest extends AcceptedTest {
                         field(ProductResponse.class, "name", "상품 이름"),
                         field(ProductResponse.class, "price", "상품 가격"),
                         field(ProductResponse.class, "quantity", "상품 재고"),
-                        field(ProductResponse.class, "memberId", "회원 ID")
+                        field(ProductResponse.class, "memberId", "회원 ID"),
+                        field(ProductResponse.class, "salesCount", "판매량")
                     )
                     .responseSchema(Schema.schema("ProductCreatedResponse"))
             ))
@@ -565,12 +603,239 @@ class ProductControllerTest extends AcceptedTest {
         Assertions.assertThat(response.message()).isEqualTo("상품 데이터가 존재하지 않습니다.");
     }
 
+    @Test
+    void 주문완료시_판매량집계_성공() {
+        Product product = createProduct(TEST_PRODUCT_NAME, TEST_PRODUCT_PRICE, ProductStatus.ACTIVE, TEST_MEMBER_ID, 10L);
+        OrderCompletedRequest request = new OrderCompletedRequest(1L, product.id(), 3L);
+
+        given()
+            .contentType(ContentType.JSON)
+            .body(request)
+            .consumeWith(document(
+                info()
+                    .tag("Product")
+                    .summary("주문 완료 판매량 집계")
+                    .description("주문이 완료되면 주문 수량만큼 상품의 판매량을 올립니다.")
+                    .requestFields(
+                        field(OrderCompletedRequest.class, "orderId", "주문 ID"),
+                        field(OrderCompletedRequest.class, "quantity", "주문 수량"),
+                        field(OrderCompletedRequest.class, "productId", "상품 ID")
+                    )
+                    .requestSchema(Schema.schema("OrderCompletedRequest"))
+            ))
+            .post("/events/order-completed")
+            .then()
+            .status(HttpStatus.NO_CONTENT)
+            .log().all();
+
+        Product updated = productRepository.findById(product.id()).block();
+        Assertions.assertThat(updated.salesCount()).isEqualTo(13L);
+    }
+
+    @Test
+    void 주문완료시_판매량집계_실패_수량0이하() {
+        Product product = createProduct(TEST_PRODUCT_NAME, TEST_PRODUCT_PRICE, ProductStatus.ACTIVE, TEST_MEMBER_ID, 10L);
+        OrderCompletedRequest request = new OrderCompletedRequest(1L, product.id(), 0L);
+
+        ErrorResponse response = given()
+            .contentType(ContentType.JSON)
+            .body(request)
+            .consumeWith(document(
+                info()
+                    .tag("Product")
+                    .summary("주문 완료 판매량 집계")
+                    .description("주문이 완료되면 주문 수량만큼 상품의 판매량을 올립니다.")
+                    .requestFields(
+                        field(OrderCompletedRequest.class, "orderId", "주문 ID"),
+                        field(OrderCompletedRequest.class, "quantity", "주문 수량"),
+                        field(OrderCompletedRequest.class, "productId", "상품 ID")
+                    )
+                    .requestSchema(Schema.schema("OrderCompletedRequest"))
+                    .responseFields(
+                        field(ErrorResponse.class, "errorCode", "오류 코드"),
+                        field(ErrorResponse.class, "message", "오류 메시지")
+                    )
+                    .responseSchema(Schema.schema("ErrorResponse"))
+            ))
+            .post("/events/order-completed")
+            .then()
+            .status(HttpStatus.BAD_REQUEST)
+            .contentType(ContentType.JSON)
+            .log().all()
+            .extract().body().as(ErrorResponse.class);
+
+        Assertions.assertThat(response.errorCode()).isEqualTo("order.quantity.min");
+        Assertions.assertThat(response.message()).isEqualTo("주문 수량은 1개 이상입니다.");
+        Assertions.assertThat(productRepository.findById(product.id()).block().salesCount()).isEqualTo(10L);
+    }
+
+    @Test
+    void 주문완료시_판매량집계_실패_필수값누락() {
+        Product product = createProduct(TEST_PRODUCT_NAME, TEST_PRODUCT_PRICE, ProductStatus.ACTIVE, TEST_MEMBER_ID, 10L);
+        OrderCompletedRequest request = new OrderCompletedRequest(null, product.id(), 3L);
+
+        ErrorResponse response = given()
+            .contentType(ContentType.JSON)
+            .body(request)
+            .consumeWith(document(
+                info()
+                    .tag("Product")
+                    .summary("주문 완료 판매량 집계")
+                    .description("주문이 완료되면 주문 수량만큼 상품의 판매량을 올립니다.")
+                    .requestFields(
+                        field(OrderCompletedRequest.class, "orderId", "주문 ID"),
+                        field(OrderCompletedRequest.class, "quantity", "주문 수량"),
+                        field(OrderCompletedRequest.class, "productId", "상품 ID")
+                    )
+                    .requestSchema(Schema.schema("OrderCompletedRequest"))
+                    .responseFields(
+                        field(ErrorResponse.class, "errorCode", "오류 코드"),
+                        field(ErrorResponse.class, "message", "오류 메시지")
+                    )
+                    .responseSchema(Schema.schema("ErrorResponse"))
+            ))
+            .post("/events/order-completed")
+            .then()
+            .status(HttpStatus.BAD_REQUEST)
+            .contentType(ContentType.JSON)
+            .log().all()
+            .extract().body().as(ErrorResponse.class);
+
+        Assertions.assertThat(response.errorCode()).isEqualTo("order.id.null");
+        Assertions.assertThat(response.message()).isEqualTo("주문 ID는 필수값입니다.");
+        Assertions.assertThat(productRepository.findById(product.id()).block().salesCount()).isEqualTo(10L);
+    }
+
+    @Test
+    void 주문취소시_판매량차감_성공() {
+        Product product = createProduct(TEST_PRODUCT_NAME, TEST_PRODUCT_PRICE, ProductStatus.ACTIVE, TEST_MEMBER_ID, 10L);
+        OrderCanceledRequest request = new OrderCanceledRequest(1L, product.id(), 3L);
+
+        given()
+            .contentType(ContentType.JSON)
+            .body(request)
+            .consumeWith(document(
+                info()
+                    .tag("Product")
+                    .summary("주문 취소 판매량 차감")
+                    .description("주문이 취소되면 주문 수량만큼 상품의 판매량을 줄입니다. 판매량보다 많은 수량이 오면 차감하지 않고 오류 로그만 남깁니다.")
+                    .requestFields(
+                        field(OrderCanceledRequest.class, "orderId", "주문 ID"),
+                        field(OrderCanceledRequest.class, "productId", "상품 ID"),
+                        field(OrderCanceledRequest.class, "quantity", "주문 수량")
+                    )
+                    .requestSchema(Schema.schema("OrderCanceledRequest"))
+            ))
+            .post("/events/order-canceled")
+            .then()
+            .status(HttpStatus.NO_CONTENT)
+            .log().all();
+
+        Product updated = productRepository.findById(product.id()).block();
+        Assertions.assertThat(updated.salesCount()).isEqualTo(7L);
+    }
+
+    @Test
+    void 주문취소시_판매량차감_판매량보다많으면차감하지않음() {
+        Product product = createProduct(TEST_PRODUCT_NAME, TEST_PRODUCT_PRICE, ProductStatus.ACTIVE, TEST_MEMBER_ID, 10L);
+        OrderCanceledRequest request = new OrderCanceledRequest(1L, product.id(), 11L);
+
+        given()
+            .contentType(ContentType.JSON)
+            .body(request)
+            .post("/events/order-canceled")
+            .then()
+            .status(HttpStatus.NO_CONTENT)
+            .log().all();
+
+        Product updated = productRepository.findById(product.id()).block();
+        Assertions.assertThat(updated.salesCount()).isEqualTo(10L);
+    }
+
+    @Test
+    void 주문취소시_판매량차감_실패_수량0이하() {
+        Product product = createProduct(TEST_PRODUCT_NAME, TEST_PRODUCT_PRICE, ProductStatus.ACTIVE, TEST_MEMBER_ID, 10L);
+        OrderCanceledRequest request = new OrderCanceledRequest(1L, product.id(), 0L);
+
+        ErrorResponse response = given()
+            .contentType(ContentType.JSON)
+            .body(request)
+            .consumeWith(document(
+                info()
+                    .tag("Product")
+                    .summary("주문 취소 판매량 차감")
+                    .description("주문이 취소되면 주문 수량만큼 상품의 판매량을 줄입니다. 판매량보다 많은 수량이 오면 차감하지 않고 오류 로그만 남깁니다.")
+                    .requestFields(
+                        field(OrderCanceledRequest.class, "orderId", "주문 ID"),
+                        field(OrderCanceledRequest.class, "productId", "상품 ID"),
+                        field(OrderCanceledRequest.class, "quantity", "주문 수량")
+                    )
+                    .requestSchema(Schema.schema("OrderCanceledRequest"))
+                    .responseFields(
+                        field(ErrorResponse.class, "errorCode", "오류 코드"),
+                        field(ErrorResponse.class, "message", "오류 메시지")
+                    )
+                    .responseSchema(Schema.schema("ErrorResponse"))
+            ))
+            .post("/events/order-canceled")
+            .then()
+            .status(HttpStatus.BAD_REQUEST)
+            .contentType(ContentType.JSON)
+            .log().all()
+            .extract().body().as(ErrorResponse.class);
+
+        Assertions.assertThat(response.errorCode()).isEqualTo("order.quantity.min");
+        Assertions.assertThat(response.message()).isEqualTo("주문 수량은 1개 이상입니다.");
+        Assertions.assertThat(productRepository.findById(product.id()).block().salesCount()).isEqualTo(10L);
+    }
+
+    @Test
+    void 주문취소시_판매량차감_실패_필수값누락() {
+        Product product = createProduct(TEST_PRODUCT_NAME, TEST_PRODUCT_PRICE, ProductStatus.ACTIVE, TEST_MEMBER_ID, 10L);
+        OrderCanceledRequest request = new OrderCanceledRequest(null, product.id(), 3L);
+
+        ErrorResponse response = given()
+            .contentType(ContentType.JSON)
+            .body(request)
+            .consumeWith(document(
+                info()
+                    .tag("Product")
+                    .summary("주문 취소 판매량 차감")
+                    .description("주문이 취소되면 주문 수량만큼 상품의 판매량을 줄입니다. 판매량보다 많은 수량이 오면 차감하지 않고 오류 로그만 남깁니다.")
+                    .requestFields(
+                        field(OrderCanceledRequest.class, "orderId", "주문 ID"),
+                        field(OrderCanceledRequest.class, "productId", "상품 ID"),
+                        field(OrderCanceledRequest.class, "quantity", "주문 수량")
+                    )
+                    .requestSchema(Schema.schema("OrderCanceledRequest"))
+                    .responseFields(
+                        field(ErrorResponse.class, "errorCode", "오류 코드"),
+                        field(ErrorResponse.class, "message", "오류 메시지")
+                    )
+                    .responseSchema(Schema.schema("ErrorResponse"))
+            ))
+            .post("/events/order-canceled")
+            .then()
+            .status(HttpStatus.BAD_REQUEST)
+            .contentType(ContentType.JSON)
+            .log().all()
+            .extract().body().as(ErrorResponse.class);
+
+        Assertions.assertThat(response.errorCode()).isEqualTo("order.id.null");
+        Assertions.assertThat(response.message()).isEqualTo("주문 ID는 필수값입니다.");
+        Assertions.assertThat(productRepository.findById(product.id()).block().salesCount()).isEqualTo(10L);
+    }
+
     private String createTestJwtToken(Long memberId, String role) {
         return TokenUtil.getSign(UserContext.of(memberId, role));
     }
 
     private Product createProduct(String name, Long price, ProductStatus status, Long memberId) {
-        Product product = new Product(null, name, price, status, memberId);
+        return createProduct(name, price, status, memberId, 0L);
+    }
+
+    private Product createProduct(String name, Long price, ProductStatus status, Long memberId, Long salesCount) {
+        Product product = new Product(null, name, price, status, memberId, salesCount);
         return productRepository.save(product).block();
     }
 

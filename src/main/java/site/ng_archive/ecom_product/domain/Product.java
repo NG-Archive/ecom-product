@@ -10,17 +10,18 @@ public record Product(
         String name,
         Long price,
         ProductStatus status,
-        Long memberId
+        Long memberId,
+        Long salesCount
 ) {
     public static Product createInitial(String name, Long price, Long memberId) {
-        return new Product(null, name, price, ProductStatus.PENDING, memberId);
+        return new Product(null, name, price, ProductStatus.PENDING, memberId, 0L);
     }
 
     public Product update(String name, Long price, ProductStatus status, Long memberId) {
-        return new Product(this.id, name, price, status, memberId);
+        return new Product(this.id, name, price, status, memberId, this.salesCount);
     }
 
     public Product withStatus(ProductStatus newStatus) {
-        return new Product(id, name, price, newStatus, memberId);
+        return new Product(id, name, price, newStatus, memberId, salesCount);
     }
 }
